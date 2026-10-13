@@ -2819,7 +2819,10 @@
     // rounded down. Checked against three combat-simulator runs (420 v 56 -> 4, 740 v 56 -> 2,
     // 740 v 249 -> 16) and against the community table of first adventures, which it
     // matches with a hero of strength 100 - what a hero has with no points put in.
-    const ADV_KINDS = [['Normal', 1, 4], ['Hard', 4, 7]];
+    // The 1..4 or 4..7 is not random at send time: the page states it as `difficulty`
+    // 0..3, the step within that range. So each kind is one number.
+    const ADV_KINDS = [['Normal', 1], ['Hard', 4]];
+    const advMonsters = (a, base) => 5 + a.n * (base + (Number(a.diff) || 0));
     const ADV_BASE_FS = 100;
     const advLoss = (monsters, hero) => {
         const x = Math.pow(monsters / hero, 1.5);
@@ -2837,25 +2840,24 @@
 
         const hp = adv.health;
         const fs = settings.advFs || ADV_BASE_FS;
-        let body = '<tr><th>#</th><th></th><th>Monsters</th><th>Health</th></tr>';
+        // One row per adventure, one cell per kind: the health it takes, with the monster
+        // strength on hover. Red when it takes everything he has, amber when over half.
+        let body = '<tr><th>#</th>' + ADV_KINDS.map(k => '<th>' + k[0] + '</th>').join('') + '</tr>';
         for (const a of adv.rows) {
-            ADV_KINDS.forEach(([kind, lo, hi], i) => {
-                const s0 = 5 + a.n * lo, s1 = 5 + a.n * hi;
-                const h0 = advLoss(s0, fs), h1 = advLoss(s1, fs);
-                // Red when the worst case takes everything he has, amber when it might.
-                const cls = hp == null ? '' : h1 >= hp ? (h0 >= hp ? 'bad' : 'warn') : '';
-                body += '<tr>' +
-                        (i === 0 ? '<td rowspan="2" title="' + esc(fmtDur(a.travel) + ' away') + '">' + a.n + '</td>' : '') +
-                        '<td>' + kind + '</td>' +
-                        '<td>' + s0 + '&ndash;' + s1 + '</td>' +
-                        '<td class="' + cls + '">&minus;' + h0 + '&ndash;' + h1 + '</td></tr>';
-            });
+            body += '<tr><td title="' + esc(fmtDur(a.travel) + ' away') + '">' + a.n + '</td>';
+            for (const [kind, base] of ADV_KINDS) {
+                const m = advMonsters(a, base), loss = advLoss(m, fs);
+                const cls = hp == null ? '' : loss >= hp ? 'bad' : loss * 2 >= hp ? 'warn' : '';
+                body += '<td class="' + cls + '" title="' + esc(kind + ': monsters ' + m + ' vs hero ' + fs) +
+                        '">&minus;' + loss + '</td>';
+            }
+            body += '</tr>';
         }
-        const head = '<div class="empty" style="padding:2px 0">Hero health: <b>' +
+        const head = '<div style="padding:2px 4px;line-height:1.6">Health <b>' +
                      (hp == null ? '?' : hp + '%') + '</b>' +
-                     (adv.busy ? ' &middot; on an adventure' : '') +
-                     ' <span class="mute">&middot; ' + fmtElapsed(now - adv.at) + ' ago</span><br>' +
-                     'Fighting strength: <input data-advfs="1" type="number" min="1" style="width:64px"' +
+                     (adv.busy ? ' &middot; away' : '') +
+                     ' <span class="mute">' + fmtElapsed(now - adv.at) + '</span>' +
+                     '<br>Strength <input data-advfs="1" type="number" min="1" style="width:56px"' +
                      ' placeholder="' + ADV_BASE_FS + '" value="' + (settings.advFs || '') + '"></div>';
 
         return {
@@ -2866,17 +2868,18 @@
                 '# - the adventure number. The monsters get stronger with every adventure the ' +
                 'hero has been on.',
                 '',
-                'MONSTERS - their strength: 5 + number x 1 to 4 on a normal adventure, ' +
-                '5 + number x 4 to 7 on a hard one. The page does not say which kind it is, ' +
-                'so both are listed - you can see it in the game.',
+                'NORMAL / HARD - the health it takes. The monsters are 5 + number x (1 to 4) ' +
+                'on a normal adventure and 5 + number x (4 to 7) on a hard one; the step within ' +
+                'that range is the difficulty the page states. Whether it is normal or hard the ' +
+                'page does not say, so both are shown - you see it in the game. Hover a number ' +
+                'for the monster strength.',
                 '',
                 'HEALTH - what the fight takes, by the same rule the game uses for a raid: ' +
                 'the weaker side against the stronger, to the power of 1.5. It depends on the ' +
                 'fighting strength of the hero, so type it in - it is on his attribute ' +
                 'page. Left empty, 100 is used, which is a hero with no points in it.',
                 '',
-                'Red: even the mildest case takes all the health he has. Amber: the worst case ' +
-                'would.'
+                'Red: it takes all the health he has. Amber: more than half of it.'
             ].join('\u000a')
         };
     }
