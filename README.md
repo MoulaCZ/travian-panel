@@ -35,6 +35,7 @@ the world is new enough not to be in the built-in list.
 | Production | What the account makes per hour, what the army eats, what the lists raid, and the daily total |
 | Biggest hauls | The fattest hauls in your newest reports — where a manual attack pays |
 | Inactive near me | Villages nearby that have stopped growing, minus the ones you already farm |
+| Adventures | How much health each available adventure can take from the hero, normal and hard |
 | Travel time | How long each of your units needs to any coordinates |
 | List detail | One list: how often it can go, what it pays, how long the round trip is |
 

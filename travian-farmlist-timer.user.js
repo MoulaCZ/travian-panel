@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Travian – Farmlist last-sent
 // @namespace    stepanek
-// @version      10.35.1
+// @version      10.37.1
 // @description  Side panel: farm list timers, what one click sends and loots, and which targets paid best.
 // @match        *://*.travian.com/*
 // @match        *://*.traviangames.com/*
@@ -35,6 +35,7 @@
     const LS_PROD     = 'flTimer.production.v1';
     const LS_UPKEEP   = 'flTimer.upkeep.v1';
     const LS_AFK      = 'flTimer.inactive.v1';
+    const LS_ADV      = 'flTimer.adventures.v1';
     const AFK_COOLDOWN = 60;             // seconds between searches - it is their server
 
     // Their server numbering, taken from the search form. Without it every player would
@@ -89,7 +90,7 @@
         hidden: [], hiddenVillages: [], perList: {},
         win: {}, help: {}, trainWarn: 30, trainAlert: true, trainOff: [],
         flyUnits: null, flyTo: '',
-        travcoServer: '', travcoLearned: '', travcoFixed: 0, afkDays: 1, afkPages: 10, afkDist: 20, afkPop: '', afkKnown: false,
+        travcoServer: '', travcoLearned: '', travcoFixed: 0, afkDays: 1, afkPages: 10, afkDist: 20, afkPop: '', afkKnown: false, advFs: null,
         tsPct: {},
         afkNatars: true, afkCapital: '',
         warnMin: 20, alertMin: 30,
@@ -136,6 +137,11 @@
     let loadingAfk = false;
     let afkError = null;
     let afkPage = 0;
+
+    // The hero's adventures and his health, read from the adventure page on demand.
+    let adv = load(LS_ADV, null);          // { at, health, rows: [{ n, dist, travel, diff }] }
+    let loadingAdv = false;
+    let advError = null;
 
     let runs = load(LS_RUNS, {});   // villageId -> { at, events: [{at, troop}], seen, skipped, declared, trained }
     let loadingRun = false;
@@ -928,6 +934,55 @@
             console.error('[flTimer] reading production failed:', e);
         }
         loadingProd = false;
+        render();
+    }
+
+    // The adventure page renders from a JSON blob the server writes into it, so one GET
+    // carries everything - the game's own GraphQL call is a POST and stays untouched.
+    // Health is the title of the hero ring in the top bar: "Health: 21%" in whatever
+    // language, so only the number in front of the percent sign is read.
+    function parseAdventures(html) {
+        const m = html.match(/viewData:\s*(\{[\s\S]*?\})\s*,\s*activePerspective/);
+        if (!m) return null;
+        let data;
+        try { data = JSON.parse(m[1]); } catch { return null; }
+        const hero = data && data.data && data.data.ownPlayer && data.data.ownPlayer.hero;
+        if (!hero || !Array.isArray(hero.adventures)) return null;
+
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const t = doc.querySelector('#topBarHero svg.health title');
+        const h = t && plain(t.textContent).match(/(\d+)\s*%/);
+
+        return {
+            health: h ? Number(h[1]) : null,
+            busy: !!(hero.status && hero.status.adventure),
+            rows: hero.adventures.map(a => ({
+                n: Number(a.number) || 0,
+                dist: Number(a.distance) || 0,
+                travel: Number(a.travelingDuration) || 0,
+                diff: a.difficulty
+            })).filter(r => r.n > 0).sort((a, b) => a.travel - b.travel)
+        };
+    }
+
+    async function loadAdventures() {
+        if (loadingAdv) return;
+        loadingAdv = true;
+        advError = null;
+        render();
+        try {
+            const r = await fetch('/hero/adventures', { credentials: 'same-origin' });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            const got = parseAdventures(await r.text());
+            if (!got) throw new Error('adventure data not found');
+            adv = Object.assign({ at: serverNow() }, got);
+            save(LS_ADV, adv);
+            console.log('[flTimer] adventures: ' + got.rows.length + ', health ' + got.health + '%');
+        } catch (e) {
+            advError = e.message;
+            console.error('[flTimer] reading adventures failed:', e);
+        }
+        loadingAdv = false;
         render();
     }
 
@@ -1793,6 +1848,8 @@
           hint: 'Best manual targets', reload: true },
         { key: 'afk',      title: 'Inactive near me', icon: '&#128064;', col: '#5a5f9e',
           hint: 'Villages that stopped growing', reload: true },
+        { key: 'adv',      title: 'Adventures',    icon: '&#9760;',   col: '#7a3b2e',
+          hint: 'What an adventure costs the hero', reload: true },
         { key: 'fly',      title: 'Travel time',   icon: '&#9992;',   col: '#1f8fa8',
           hint: 'Time to any coordinates' },
         { key: 'detail',   title: 'List detail',   icon: '?',         col: '#2c6fb5',
@@ -2756,6 +2813,74 @@
     }
 
     // ---------- render ----------
+    // Monster strength of adventure n is 5 + n x (1..4) on a normal one and 5 + n x (4..7)
+    // on a hard one. The page does not say which of the two it is, so both are shown.
+    // Health lost is the raid formula: x = (monsters / hero)^1.5, loss = 100 x / (1 + x),
+    // rounded down. Checked against three combat-simulator runs (420 v 56 -> 4, 740 v 56 -> 2,
+    // 740 v 249 -> 16) and against the community table of first adventures, which it
+    // matches with a hero of strength 100 - what a hero has with no points put in.
+    const ADV_KINDS = [['Normal', 1, 4], ['Hard', 4, 7]];
+    const ADV_BASE_FS = 100;
+    const advLoss = (monsters, hero) => {
+        const x = Math.pow(monsters / hero, 1.5);
+        return Math.floor(100 * x / (1 + x));
+    };
+
+    function viewAdventures(now) {
+        if (loadingAdv) return { body: '<div class="empty">Reading&hellip;</div>' };
+        if (!adv || !adv.rows) {
+            return { body: '<div class="empty">' + (advError ? 'Error: ' + esc(advError) + '<br>' : '') +
+                           '<button data-adv="1">Read adventures</button></div>',
+                     help: 'One request to the adventure page.' };
+        }
+        if (!adv.rows.length) return { body: '<div class="empty">No adventure available.</div>' };
+
+        const hp = adv.health;
+        const fs = settings.advFs || ADV_BASE_FS;
+        let body = '<tr><th>#</th><th></th><th>Monsters</th><th>Health</th></tr>';
+        for (const a of adv.rows) {
+            ADV_KINDS.forEach(([kind, lo, hi], i) => {
+                const s0 = 5 + a.n * lo, s1 = 5 + a.n * hi;
+                const h0 = advLoss(s0, fs), h1 = advLoss(s1, fs);
+                // Red when the worst case takes everything he has, amber when it might.
+                const cls = hp == null ? '' : h1 >= hp ? (h0 >= hp ? 'bad' : 'warn') : '';
+                body += '<tr>' +
+                        (i === 0 ? '<td rowspan="2" title="' + esc(fmtDur(a.travel) + ' away') + '">' + a.n + '</td>' : '') +
+                        '<td>' + kind + '</td>' +
+                        '<td>' + s0 + '&ndash;' + s1 + '</td>' +
+                        '<td class="' + cls + '">&minus;' + h0 + '&ndash;' + h1 + '</td></tr>';
+            });
+        }
+        const head = '<div class="empty" style="padding:2px 0">Hero health: <b>' +
+                     (hp == null ? '?' : hp + '%') + '</b>' +
+                     (adv.busy ? ' &middot; on an adventure' : '') +
+                     ' <span class="mute">&middot; ' + fmtElapsed(now - adv.at) + ' ago</span><br>' +
+                     'Fighting strength: <input data-advfs="1" type="number" min="1" style="width:64px"' +
+                     ' placeholder="' + ADV_BASE_FS + '" value="' + (settings.advFs || '') + '"></div>';
+
+        return {
+            body: head + '<table class="grid fix">' + body + '</table>',
+            help: [
+                'What each available adventure can cost the hero.',
+                '',
+                '# - the adventure number. The monsters get stronger with every adventure the ' +
+                'hero has been on.',
+                '',
+                'MONSTERS - their strength: 5 + number x 1 to 4 on a normal adventure, ' +
+                '5 + number x 4 to 7 on a hard one. The page does not say which kind it is, ' +
+                'so both are listed - you can see it in the game.',
+                '',
+                'HEALTH - what the fight takes, by the same rule the game uses for a raid: ' +
+                'the weaker side against the stronger, to the power of 1.5. It depends on the ' +
+                'fighting strength of the hero, so type it in - it is on his attribute ' +
+                'page. Left empty, 100 is used, which is a hero with no points in it.',
+                '',
+                'Red: even the mildest case takes all the health he has. Amber: the worst case ' +
+                'would.'
+            ].join('\u000a')
+        };
+    }
+
     function windowContent(key, now) {
         if (!cache) {
             return { body: '<div class="empty">' + (lastError ? 'Error: ' + esc(lastError) : 'Loading&hellip;') + '</div>' };
@@ -2807,6 +2932,7 @@
         if (key === 'training') return viewTraining(now);
         if (key === 'prod') return viewProduction(now);
         if (key === 'afk') return viewInactive(now);
+        if (key === 'adv') return viewAdventures(now);
         if (key === 'fly') return viewFly(now);
         if (key === 'detail') return viewDetail(now);
         if (key === 'config') return { body: viewConfig() };
@@ -3015,6 +3141,7 @@
                 else if (st.open && k === 'training' && !training && !loadingTrain) loadTraining();
                 else if (st.open && k === 'prod' && !prod && !loadingProd) loadProduction();
                 else if (st.open && k === 'afk' && !afk && !loadingAfk) loadInactive();
+                else if (st.open && k === 'adv' && !loadingAdv) loadAdventures();
                 else render();
                 return;
             }
@@ -3035,6 +3162,7 @@
             if (e.target.closest('[data-train]')) { loadTraining(); return; }
             if (e.target.closest('[data-prod]')) { loadProduction(); return; }
             if (e.target.closest('[data-afkgo]')) { loadInactive(); return; }
+            if (e.target.closest('[data-adv]')) { loadAdventures(); return; }
             if (e.target.closest('[data-afkknown]')) {
                 settings.afkKnown = !settings.afkKnown;
                 persist();
@@ -3072,6 +3200,7 @@
                 if (winState('loot').open) loadLoot();
                 if (winState('training').open) loadTraining();
                 if (winState('prod').open) loadProduction();
+                if (winState('adv').open) loadAdventures();
                 return;
             }
             if (act === 'reload') {
@@ -3079,6 +3208,7 @@
                 else if (win.def.key === 'training') loadTraining();
                 else if (win.def.key === 'prod') loadProduction();
                 else if (win.def.key === 'afk') { afk = null; loadInactive(); }
+                else if (win.def.key === 'adv') loadAdventures();
                 return;
             }
             if (act === 'tidy') {
@@ -3123,6 +3253,14 @@
                 const off = settings.trainOff || [];
                 settings.trainOff = tv.checked ? off.filter(x => x !== vid) : off.concat(vid);
                 persist(); checkAlerts(true); render();
+                return;
+            }
+
+            const fs = e.target.closest('input[data-advfs]');
+            if (fs) {
+                const n = parseFloat(fs.value);
+                settings.advFs = (!isNaN(n) && n > 0) ? n : null;
+                persist(); render();
                 return;
             }
 
