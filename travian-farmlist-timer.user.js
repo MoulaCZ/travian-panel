@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Travian – Farmlist last-sent
 // @namespace    stepanek
-// @version      10.37.1
+// @version      10.37.2
 // @description  Side panel: farm list timers, what one click sends and loots, and which targets paid best.
 // @match        *://*.travian.com/*
 // @match        *://*.traviangames.com/*
@@ -1125,22 +1125,25 @@
             const q = {
                 travian_server: travcoId(),
                 x: from.x, y: from.y,
-                days: Math.round(Number(settings.afkDays) || 1),
+                // Parameter names as of 2026-11 (they renamed days, *_pop_*, is_in_farmlist,
+                // include_natars and village_is_capital; old names are silently ignored and
+                // the table comes back empty).
+                inactive_days: Math.round(Number(settings.afkDays) || 1),
                 distance_max: Math.round(Number(settings.afkDist) || 20),
-                max_pop_increase: 0,
+                max_population_increase: 0,
                 order_by: 'distance',
                 page_size: 50,
                 // 2 = both. Their own farm list filter is a setting of THEIR account and would
                 // quietly narrow the answer for a logged in player; the script checks the farm
                 // lists itself, from the game, so it always asks for everything.
-                is_in_farmlist: 2
+                farmlist_scope: 2
             };
             const pop = String(settings.afkPop == null ? '' : settings.afkPop).trim();
-            if (pop !== '' && Number(pop) > 0) q.village_pop_max = Math.round(Number(pop));
-            if (settings.afkNatars !== false) q.include_natars = 'on';
+            if (pop !== '' && Number(pop) > 0) q.village_population_max = Math.round(Number(pop));
+            if (settings.afkNatars !== false) q.should_include_natars = 'on';
             // '' any, '0' only capitals, '1' only non-capitals - their numbering, not mine.
             const cap = String(settings.afkCapital == null ? '' : settings.afkCapital);
-            if (cap === '0' || cap === '1') q.village_is_capital = cap;
+            if (cap === '0' || cap === '1') q.capital_scope = cap;
             const base = 'https://travcotools.com/en/inactive-search/?' +
                 Object.keys(q).map(k => k + '=' + encodeURIComponent(q[k])).join('&');
 
