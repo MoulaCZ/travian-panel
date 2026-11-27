@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Travian – Farmlist last-sent
 // @namespace    stepanek
-// @version      10.37.2
+// @version      10.37.3
 // @description  Side panel: farm list timers, what one click sends and loots, and which targets paid best.
 // @match        *://*.travian.com/*
 // @match        *://*.traviangames.com/*
@@ -18,6 +18,18 @@
 
 (function () {
     'use strict';
+
+    // Two installed copies (e.g. the local file:// loader and the GitHub install) would each
+    // draw their own panels. The page DOM is the one thing both sandboxes share, so the
+    // first copy marks it and any later one stands down.
+    const ME = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?';
+    const OTHER = document.documentElement.getAttribute('data-fl-timer');
+    if (OTHER) {
+        console.warn('[flTimer] another copy (v' + OTHER + ') is already running - v' + ME +
+                     ' stays off. Remove one of them in Tampermonkey.');
+        return;
+    }
+    document.documentElement.setAttribute('data-fl-timer', ME);
 
     console.log('[flTimer] script loaded on ' + location.host);
 
